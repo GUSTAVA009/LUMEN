@@ -29,11 +29,7 @@ jobs:
                   if tag == 'a' and self.current is not None:
                       self.links.append(self.current)
                       self.current = None
-          urls = [
-              'https://kb.scout-gps.ru/article/ble-%D0%BC%D0%B5%D1%82%D0%BA%D0%B8-3683.html',
-              'https://wiki.scout-gps.ru/ru/luxnet',
-              'https://luxnet.pro/',
-          ]
+          urls = ['https://kb.scout-gps.ru/folder////156/']
           for url in urls:
               print('\nPUBLIC PAGE:', url, flush=True)
               try:
@@ -50,7 +46,7 @@ jobs:
                       u = urllib.parse.urlsplit(link)
                       if u.scheme not in ('http','https') or u.username or u.password:
                           continue
-                      if re.search(r'apk|zip|rar|\.exe|livelight|luxcontrol|download|скачат|приложени|ссылк|документаци|настройк|disk\.yandex|drive\.google|dropbox|shorturl|wiki\.scout', label+' '+link, re.I):
+                      if href and not href.startswith('#'):
                           if re.search(r'password|token|secret|signature|auth|key=',u.query,re.I):
                               link=urllib.parse.urlunsplit((u.scheme,u.netloc,u.path,'',''))
                           print(label[:180], '=>', link[:800], flush=True)

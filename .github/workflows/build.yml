@@ -4,12 +4,15 @@ on:
   push:
     branches: [main, master]
 permissions:
-  contents: read
+  contents: write
 jobs:
   apk:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -26,3 +29,12 @@ jobs:
         with:
           name: LUMEN
           path: LUMEN.apk
+      - name: Publish diagnostic APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view diagnostic --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload diagnostic LUMEN.apk --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create diagnostic LUMEN.apk --prerelease --title "LUMEN diagnostic build" --notes "Bluetooth discovery and section management. Physical LightSen commands are not verified." --repo "$GITHUB_REPOSITORY" --target main
+          fi

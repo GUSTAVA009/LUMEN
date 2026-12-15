@@ -41,9 +41,15 @@ public final class MainActivity extends Activity {
     private int testBits=0, batchTotal=0, batchOk=0, batchFailed=0, batchGeneration=0;
     private int pendingEnable=0;
     private long lastRender=0;
+    private boolean bulkDiagnosing=false;
+    private int bulkGeneration=0, bulkTotal=0, bulkDone=0, bulkOk=0;
+    private final ArrayDeque<String> bulkQueue=new ArrayDeque<>();
+    private final LinkedHashMap<String,String> bulkInfo=new LinkedHashMap<>();
+    private final StringBuilder bulkLog=new StringBuilder();
+    private String bulkReport="", inventoryReport="", pendingExport="";
 
     private static final class Found {
-        final String address; String name, packet; int rssi; boolean connectable;
+        final String address; String name, packet, advertisedServices; int rssi; boolean connectable;
         Found(String a){address=a;}
     }
     @Override public void onCreate(Bundle state) {
@@ -83,6 +89,8 @@ public final class MainActivity extends Activity {
     private void load(){
         sections.add(NONE);
         report=prefs.getString("last_diagnostic","");
+        bulkReport=prefs.getString("bulk_diagnostic","");
+        inventoryReport=prefs.getString("ble_inventory","");
         try {JSONArray a=new JSONArray(prefs.getString("sections","[]"));for(int i=0;i<a.length();i++){String s=a.getString(i).trim();if(!s.isEmpty())sections.add(s);}}catch(Exception ignored){}
         try {JSONArray a=new JSONArray(prefs.getString("lamps","[]"));for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);String addr=o.getString("address");if(!BluetoothAdapter.checkBluetoothAddress(addr))continue;Lamp l=new Lamp(addr,o.getString("label"),o.optString("section",NONE));lamps.put(l.address,l);sections.add(l.section);}}catch(Exception ignored){}
         try {JSONObject o=new JSONObject(prefs.getString("driver",""));profile=new DriverProfile(o.getString("service"),o.getString("characteristic"),o.getString("on"),o.getString("off"));verified=o.optBoolean("verified",false);}catch(Exception ignored){profile=null;verified=false;}
@@ -92,14 +100,14 @@ public final class MainActivity extends Activity {
     private void catalog(){
         LinearLayout overview=card();heading(overview,"Светильники · "+lamps.size());note(overview,"Секции: "+(sections.size()-1)+"  •  Драйвер: "+(verified?"проверен оператором":profile==null?"не определён":"ожидает проверки"));
         if(!verified)note(overview,"Общее и секционное управление заблокировано до проверки команд на одной лампе.");
-        pair(overview,"Включить все",()->confirmBatch(null,true),"Выключить все",()->confirmBatch(null,false),verified&&!running&&!ble.busy()&&!lamps.isEmpty());
+        pair(overview,"Включить все",()->confirmBatch(null,true),"Выключить все",()->confirmBatch(null,false),verified&&!running&&!bulkDiagnosing&&!ble.busy()&&!lamps.isEmpty());
         if(running){note(overview,"Очередь: "+(batchOk+batchFailed)+" / "+batchTotal+" · передано "+batchOk+" · ошибок "+batchFailed);addButton(overview,"Остановить очередь",this::cancelBatch,false);}
         addButton(overview,"+ Создать секцию",this::createSection,false);
         addButton(overview,"Распределить лампы по секциям",this::bulkAssign,false);
         addButton(overview,"Показать: "+(sectionFilter==null?"все секции":sectionFilter),this::chooseFilter,false);
-        for(String section:sections){if(sectionFilter!=null&&!section.equals(sectionFilter))continue;List<Lamp> members=Lamp.select(lamps.values(),section);LinearLayout c=card();heading(c,section+"  ·  "+members.size());pair(c,"Включить секцию",()->confirmBatch(section,true),"Выключить секцию",()->confirmBatch(section,false),verified&&!running&&!ble.busy()&&!members.isEmpty());
+        for(String section:sections){if(sectionFilter!=null&&!section.equals(sectionFilter))continue;List<Lamp> members=Lamp.select(lamps.values(),section);LinearLayout c=card();heading(c,section+"  ·  "+members.size());pair(c,"Включить секцию",()->confirmBatch(section,true),"Выключить секцию",()->confirmBatch(section,false),verified&&!running&&!bulkDiagnosing&&!ble.busy()&&!members.isEmpty());
             for(Lamp l:members){View line=new View(this);line.setBackgroundColor(SOFT);LinearLayout.LayoutParams divider=new LinearLayout.LayoutParams(-1,dp(1));divider.topMargin=dp(9);divider.bottomMargin=dp(9);c.addView(line,divider);LinearLayout top=row();LinearLayout info=column();info.addView(label(l.label,16,TEXT,true));note(info,l.address+" · "+results.getOrDefault(l.address,"Состояние не считано"));top.addView(info,new LinearLayout.LayoutParams(0,-2,1));top.addView(button("•••",()->editLamp(l),false),new LinearLayout.LayoutParams(dp(54),-2));c.addView(top);
-                pair(c,"Включить",()->individual(l,true),"Выключить",()->individual(l,false),profile!=null&&!running&&!ble.busy());
+                pair(c,"Включить",()->individual(l,true),"Выключить",()->individual(l,false),profile!=null&&!running&&!bulkDiagnosing&&!ble.busy());
             }
         }
         if(lamps.isEmpty()){LinearLayout c=card();note(c,"В каталоге пока нет ламп. Включите светильники и выполните поиск.");addButton(c,"Найти светильники",()->navigate("scan"),true);}
@@ -111,40 +119,165 @@ public final class MainActivity extends Activity {
     private void createSection(){LinearLayout c=dialogBody();EditText input=field(c,"Название секции","");new AlertDialog.Builder(this).setTitle("Новая секция").setView(c).setNegativeButton("Отмена",null).setPositiveButton("Создать",(d,w)->{if(!input.getText().toString().trim().isEmpty()){canonicalSection(input.getText().toString());save();refreshCatalog();}}).show();}
     private void chooseFilter(){ArrayList<String> opts=new ArrayList<>();opts.add("Все секции");opts.addAll(sections);new AlertDialog.Builder(this).setTitle("Фильтр").setItems(opts.toArray(new String[0]),(d,w)->{sectionFilter=w==0?null:opts.get(w);render(false);}).show();}
     private void bulkAssign(){if(lamps.isEmpty()){setStatus("Сначала добавьте лампы");return;}ArrayList<Lamp> list=new ArrayList<>(lamps.values());String[] names=new String[list.size()];boolean[] checked=new boolean[list.size()];for(int i=0;i<list.size();i++)names[i]=list.get(i).label+" · "+list.get(i).section;new AlertDialog.Builder(this).setTitle("Выберите светильники").setMultiChoiceItems(names,checked,(d,w,b)->checked[w]=b).setNegativeButton("Отмена",null).setPositiveButton("Назначить секцию",(d,w)->{ArrayList<Lamp> selected=new ArrayList<>();for(int i=0;i<checked.length;i++)if(checked[i])selected.add(list.get(i));if(selected.isEmpty())return;String[] opts=sections.toArray(new String[0]);new AlertDialog.Builder(this).setTitle("Секция для "+selected.size()+" ламп").setItems(opts,(dd,ww)->{for(Lamp l:selected)l.section=opts[ww];save();refreshCatalog();}).show();}).show();}
-    private void editLamp(Lamp l){LinearLayout c=dialogBody();EditText name=field(c,"Имя",l.label);EditText sec=field(c,"Секция",l.section);AlertDialog editor=new AlertDialog.Builder(this).setTitle("Светильник").setView(c).setNegativeButton("Отмена",null).setNeutralButton("Диагностика",(d,w)->probe(l.address)).setPositiveButton("Сохранить",(d,w)->{String n=name.getText().toString().trim();if(!n.isEmpty())l.label=n;l.section=canonicalSection(sec.getText().toString());save();refreshCatalog();}).show();addButton(c,"Удалить из каталога",()->{if(running||ble.busy()){setStatus("Остановите очередь перед удалением");return;}new AlertDialog.Builder(this).setTitle("Удалить "+l.label+"?").setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->{lamps.remove(l.address);results.remove(l.address);save();editor.dismiss();refreshCatalog();}).show();},false);}
+    private void editLamp(Lamp l){LinearLayout c=dialogBody();EditText name=field(c,"Имя",l.label);EditText sec=field(c,"Секция",l.section);AlertDialog editor=new AlertDialog.Builder(this).setTitle("Светильник").setView(c).setNegativeButton("Отмена",null).setNeutralButton("Диагностика",(d,w)->probe(l.address)).setPositiveButton("Сохранить",(d,w)->{String n=name.getText().toString().trim();if(!n.isEmpty())l.label=n;l.section=canonicalSection(sec.getText().toString());save();refreshCatalog();}).show();addButton(c,"Удалить из каталога",()->{if(running||bulkDiagnosing||ble.busy()){setStatus("Остановите очередь перед удалением");return;}new AlertDialog.Builder(this).setTitle("Удалить "+l.label+"?").setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->{lamps.remove(l.address);results.remove(l.address);save();editor.dismiss();refreshCatalog();}).show();},false);}
     private boolean hasPermissions(){if(Build.VERSION.SDK_INT>=31)return checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN)==PackageManager.PERMISSION_GRANTED&&checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)==PackageManager.PERMISSION_GRANTED;return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED;}
     private boolean ready(boolean scanAction){if(adapter==null){setStatus("Bluetooth недоступен");return false;}if(!hasPermissions()){requestPermissions(Build.VERSION.SDK_INT>=31?new String[]{Manifest.permission.BLUETOOTH_SCAN,Manifest.permission.BLUETOOTH_CONNECT}:new String[]{Manifest.permission.ACCESS_FINE_LOCATION},scanAction?101:102);return false;}try{if(!adapter.isEnabled()){pendingEnable=scanAction?1:0;startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE),201);return false;}}catch(Exception e){setStatus(e.toString());return false;}return true;}
     @Override public void onRequestPermissionsResult(int req,String[] p,int[] grants){super.onRequestPermissionsResult(req,p,grants);if(hasPermissions()){if(req==101)startScan();else setStatus("Разрешение получено. Повторите действие.");}else setStatus("Для Bluetooth нужен доступ к ближайшим устройствам (Android 6–11: геопозиция).");}
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==201){int was=pendingEnable;pendingEnable=0;if(result==RESULT_OK&&was==1)startScan();else setStatus(result==RESULT_OK?"Bluetooth включён. Повторите действие.":"Bluetooth выключен");}}
+    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==202){
+        String value=pendingExport;pendingExport="";
+        if(result==RESULT_OK&&data!=null&&data.getData()!=null&&!value.isEmpty()){
+            try(java.io.OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")){
+                if(out==null)throw new java.io.IOException("No stream");
+                out.write(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));setStatus("Отчёт .txt сохранён");
+            }catch(Exception e){setStatus("Не удалось сохранить отчёт: "+e.getMessage());}
+        }
+        return;
+        }if(request==201){int was=pendingEnable;pendingEnable=0;if(result==RESULT_OK&&was==1)startScan();else setStatus(result==RESULT_OK?"Bluetooth включён. Повторите действие.":"Bluetooth выключен");}}
     private final ScanCallback scanCallback=new ScanCallback(){
         @Override public void onScanResult(int type,ScanResult r){ui.post(()->ingest(r));}
         @Override public void onBatchScanResults(List<ScanResult> list){ui.post(()->{for(ScanResult r:list)ingest(r);});}
         @Override public void onScanFailed(int code){ui.post(()->{stopScan(false);setStatus("Ошибка BLE-сканирования: "+code);if(screen.equals("scan"))render(true);});}
     };
-    private void ingest(ScanResult r){if(!scanning||destroying)return;try{String a=r.getDevice().getAddress();ScanRecord record=r.getScanRecord();String name=record==null?null:record.getDeviceName();if(name==null)name=r.getDevice().getName();Found f=found.get(a);if(f==null){f=new Found(a);found.put(a,f);}if(name!=null&&!name.isEmpty())f.name=name;f.rssi=r.getRssi();f.connectable=Build.VERSION.SDK_INT<26||r.isConnectable();if(record!=null)f.packet=DriverProfile.hex(record.getBytes());long now=SystemClock.elapsedRealtime();if(now-lastRender>900){lastRender=now;setStatus("Поиск · LightSen: "+candidates().size()+" · BLE: "+found.size());if(screen.equals("scan"))render(true);}}catch(Exception e){setStatus("Ошибка чтения рекламы BLE");}}
+    private void ingest(ScanResult r){if(!scanning||destroying)return;try{String a=r.getDevice().getAddress();ScanRecord record=r.getScanRecord();String name=record==null?null:record.getDeviceName();if(name==null)name=r.getDevice().getName();Found f=found.get(a);if(f==null){f=new Found(a);found.put(a,f);}if(name!=null&&!name.isEmpty())f.name=name;f.rssi=r.getRssi();f.connectable=Build.VERSION.SDK_INT<26||r.isConnectable();if(record!=null){f.packet=DriverProfile.hex(record.getBytes());f.advertisedServices=String.valueOf(record.getServiceUuids());}long now=SystemClock.elapsedRealtime();if(now-lastRender>900){lastRender=now;setStatus("Поиск · LightSen: "+candidates().size()+" · BLE: "+found.size());if(screen.equals("scan"))render(true);}}catch(Exception e){setStatus("Ошибка чтения рекламы BLE");}}
     private List<Found> candidates(){ArrayList<Found> list=new ArrayList<>();for(Found f:found.values())if(DriverProfile.isCandidate(f.name))list.add(f);return list;}
-    private void startScan(){if(scanning)return;if(running||ble.busy()){setStatus("Сначала завершите очередь или диагностику");return;}if(!ready(true))return;try{scanner=adapter.getBluetoothLeScanner();if(scanner==null){setStatus("BLE-сканер недоступен");return;}found.clear();scanning=true;scanner.startScan(null,new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),scanCallback);ui.postDelayed(scanEnd,30000);setStatus("Поиск BLE · 30 секунд");if(screen.equals("scan"))render(true);}catch(Exception e){scanning=false;setStatus("Не удалось начать поиск: "+e.getMessage());}}
+    private void startScan(){if(scanning)return;if(running||bulkDiagnosing||ble.busy()){setStatus("Сначала завершите очередь или диагностику");return;}if(!ready(true))return;try{scanner=adapter.getBluetoothLeScanner();if(scanner==null){setStatus("BLE-сканер недоступен");return;}found.clear();scanning=true;scanner.startScan(null,new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),scanCallback);ui.postDelayed(scanEnd,30000);setStatus("Поиск BLE · 30 секунд");if(screen.equals("scan"))render(true);}catch(Exception e){scanning=false;setStatus("Не удалось начать поиск: "+e.getMessage());}}
     private void stopScan(boolean redraw){ui.removeCallbacks(scanEnd);if(scanning){scanning=false;try{if(scanner!=null)scanner.stopScan(scanCallback);}catch(Exception ignored){}setStatus("Поиск завершён · LightSen: "+candidates().size()+" · BLE: "+found.size());}if(redraw&&screen.equals("scan"))render(true);}
-    private void scanScreen(){LinearLayout c=card();heading(c,"Обнаружение BLE");note(c,"LightSen: "+candidates().size()+"  •  Всего BLE: "+found.size());note(c,"Автоопределение по имени — только кандидат на профиль, а не доказательство совместимости. На Android 6–11 может требоваться включённая геопозиция.");addButton(c,scanning?"Остановить поиск":"Начать поиск",()->{if(scanning)stopScan(true);else startScan();},true);addButton(c,"Добавить найденные LightSen",this::addAll,false);addButton(c,allNames?"Показывать только LightSen":"Показать все BLE (диагностика)",()->{allNames=!allNames;render(true);},false);
+    private void scanScreen(){LinearLayout c=card();heading(c,"Обнаружение BLE");note(c,"LightSen: "+candidates().size()+"  •  Всего BLE: "+found.size());note(c,"Автоопределение по имени — только кандидат на профиль, а не доказательство совместимости. На Android 6–11 может требоваться включённая геопозиция.");addButton(c,scanning?"Остановить поиск":"Начать поиск",()->{if(scanning)stopScan(true);else startScan();},true);addButton(c,"Добавить найденные LightSen",this::addAll,false);
+        diagnosticButtons(c);addButton(c,allNames?"Показывать только LightSen":"Показать все BLE (диагностика)",()->{allNames=!allNames;render(true);},false);
         List<Found> list=new ArrayList<>(found.values());list.sort(Comparator.comparingInt((Found f)->f.rssi).reversed());for(Found f:list){boolean candidate=DriverProfile.isCandidate(f.name);if(!candidate&&!allNames)continue;LinearLayout item=card();heading(item,f.name==null?"Без имени":f.name);note(item,f.address+"  ·  "+f.rssi+" dBm  ·  "+(f.connectable?"GATT доступен предположительно":"не подключается по GATT"));if(candidate)note(item,"LightSen · "+(lamps.containsKey(f.address)?"в каталоге":"кандидат на драйвер"));addButton(item,"Считать UUID / реклама BLE",()->probe(f.address),false);if(candidate&&!lamps.containsKey(f.address))addButton(item,"Добавить в каталог",()->{addFound(f,NONE);save();render(true);},true);}}
+
+    private static boolean lightingName(String name){
+        if(name==null)return false;
+        String n=name.trim().toLowerCase(Locale.ROOT);
+        return n.startsWith("light")||n.startsWith("luxnet")||n.startsWith("scout");
+    }
+    private String deviceInfo(String address){
+        Found f=found.get(address);Lamp l=lamps.get(address);
+        StringBuilder b=new StringBuilder("Address: ").append(address).append('\n');
+        if(l!=null)b.append("Catalog: ").append(l.label).append(" / ").append(l.section).append('\n');
+        if(f==null)return b.append("Advertisement: not captured in current scan\n").toString();
+        b.append("Name: ").append(f.name==null?"(unknown)":f.name).append('\n')
+         .append("RSSI: ").append(f.rssi).append(" dBm\n")
+         .append("Connectable: ").append(f.connectable).append('\n')
+         .append("Advertised service UUIDs: ").append(f.advertisedServices==null?"not advertised":f.advertisedServices).append('\n')
+         .append("Advertisement: ").append(f.packet==null?"not captured":f.packet).append('\n');
+        return b.toString();
+    }
+    private void diagnosticButtons(LinearLayout c){
+        addButton(c,"Скопировать все найденные BLE",this::copyInventory,false);
+        addButton(c,bulkDiagnosing?"Остановить диагностику UUID":"Диагностика UUID светильников",()->{if(bulkDiagnosing)finishBulk(true);else chooseBulk();},true);
+        if(bulkDiagnosing)note(c,"Диагностика: "+bulkDone+" / "+bulkTotal+" · успешно "+bulkOk+". Не закрывайте приложение.");
+        addButton(c,"Скопировать UUID / общий отчёт",()->copyText(bulkReport,"LUMEN UUID"),false);
+        if(!bulkReport.isEmpty())addButton(c,"Сохранить полный отчёт .txt",()->exportText(bulkReport),false);
+    }
+    private void copyInventory(){
+        if(!found.isEmpty()){
+            ArrayList<Found> list=new ArrayList<>(found.values());
+            list.sort(Comparator.comparingInt((Found f)->f.rssi).reversed());
+            StringBuilder b=new StringBuilder("LUMEN BLE inventory\nTotal: "+list.size()+"\nLightSen: "+candidates().size()+"\n");
+            for(Found f:list)b.append("\n---\n").append(deviceInfo(f.address));
+            inventoryReport=b.toString();
+            prefs.edit().putString("ble_inventory",inventoryReport).apply();
+        }
+        copyText(inventoryReport,"LUMEN BLE inventory");
+    }
+    private void copyText(String value,String title){
+        if(value==null||value.isEmpty()){setStatus("Отчёта ещё нет. Сначала выполните поиск или диагностику.");return;}
+        if(value.length()<=100000){putClipboard(value,title);return;}
+        final ArrayList<String> chunks=new ArrayList<>();
+        int start=0;
+        while(start<value.length()){
+            int end=Math.min(start+95000,value.length());
+            if(end<value.length()){
+                int nl=value.lastIndexOf('\n',end);
+                if(nl>start)end=nl+1;
+            }
+            chunks.add(value.substring(start,end));start=end;
+        }
+        String[] names=new String[chunks.size()];
+        for(int i=0;i<names.length;i++)names[i]="Часть "+(i+1)+" из "+names.length;
+        new AlertDialog.Builder(this).setTitle("Большой отчёт: выберите часть для копирования").setItems(names,(d,w)->putClipboard(chunks.get(w),title+" "+names[w])).setNeutralButton("Сохранить весь .txt",(d,w)->exportText(value)).setNegativeButton("Отмена",null).show();
+    }
+    private void putClipboard(String value,String title){
+        try{
+            android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+            if(cm==null)throw new IllegalStateException("Clipboard unavailable");
+            cm.setPrimaryClip(ClipData.newPlainText(title,value));
+            setStatus("Скопировано: "+value.length()+" символов");
+            Toast.makeText(this,"Отчёт скопирован",Toast.LENGTH_SHORT).show();
+        }catch(Exception e){setStatus("Не удалось скопировать. Сохраните отчёт .txt.");}
+    }
+    private void exportText(String value){
+        if(value==null||value.isEmpty()){setStatus("Отчёта пока нет");return;}
+        pendingExport=value;
+        Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/plain").putExtra(Intent.EXTRA_TITLE,"LUMEN-diagnostic.txt");
+        try{startActivityForResult(i,202);}catch(Exception e){pendingExport="";setStatus("Не удалось открыть сохранение файла");}
+    }
+    private void chooseBulk(){
+        if(running||bulkDiagnosing||ble.busy()){setStatus("Bluetooth занят");return;}
+        if(!ready(false))return;
+        ArrayList<Found> list=new ArrayList<>(found.values());
+        list.sort(Comparator.comparingInt((Found f)->f.rssi).reversed());
+        final LinkedHashSet<String> nearby=new LinkedHashSet<>();
+        for(Found f:list)if(f.connectable&&(lightingName(f.name)||lamps.containsKey(f.address)))nearby.add(f.address);
+        final ArrayList<String> catalog=new ArrayList<>(lamps.keySet());
+        new AlertDialog.Builder(this).setTitle("Диагностика UUID без команд управления")
+            .setItems(new String[]{"Найденные кандидаты освещения ("+nearby.size()+")","Весь сохранённый каталог ("+catalog.size()+")"},(d,w)->beginBulk(w==0?nearby:catalog))
+            .setNegativeButton("Отмена",null).show();
+    }
+    private void beginBulk(Collection<String> addresses){
+        if(addresses.isEmpty()){setStatus("Нет устройств для диагностики. Выполните поиск.");return;}
+        if(running||bulkDiagnosing||ble.busy()||!ready(false))return;
+        stopScan(false);bulkQueue.clear();bulkInfo.clear();bulkLog.setLength(0);
+        for(String a:addresses){if(!bulkInfo.containsKey(a)){bulkQueue.add(a);bulkInfo.put(a,deviceInfo(a));}}
+        bulkTotal=bulkQueue.size();bulkDone=0;bulkOk=0;bulkGeneration++;bulkDiagnosing=true;
+        updateBulkReport("IN PROGRESS");render(true);nextBulk();
+    }
+    private void updateBulkReport(String state){
+        bulkReport="LUMEN bulk BLE diagnostic\nStatus: "+state+"\nCompleted: "+bulkDone+" / "+bulkTotal+"\nSuccessful: "+bulkOk+"\nFailed: "+(bulkDone-bulkOk)+"\n"+bulkLog.toString();
+        prefs.edit().putString("bulk_diagnostic",bulkReport).apply();
+    }
+    private void nextBulk(){
+        if(!bulkDiagnosing||destroying)return;
+        String a=bulkQueue.poll();
+        if(a==null){finishBulk(false);return;}
+        final int generation=bulkGeneration;
+        setStatus("UUID: "+(bulkDone+1)+" / "+bulkTotal+" · "+a);
+        ble.run(a,null,null,(ok,msg)->{
+            if(!bulkDiagnosing||generation!=bulkGeneration||destroying)return;
+            bulkDone++;if(ok)bulkOk++;
+            bulkLog.append("\n---\n").append(bulkInfo.get(a)).append(ok?"":"GATT error: ").append(msg).append('\n');
+            updateBulkReport("IN PROGRESS");
+            ui.postDelayed(()->{if(generation==bulkGeneration)nextBulk();},200);
+        });
+    }
+    private void finishBulk(boolean cancelled){
+        if(!bulkDiagnosing)return;
+        bulkDiagnosing=false;bulkGeneration++;bulkQueue.clear();
+        if(ble.busy())ble.cancel();
+        updateBulkReport(cancelled?"STOPPED":"COMPLETE");
+        setStatus((cancelled?"Диагностика остановлена: ":"UUID-отчёт готов: ")+bulkDone+" / "+bulkTotal+" · успешно "+bulkOk);
+        if(!destroying)render(true);
+    }
+
     private void addFound(Found f,String section){if(!lamps.containsKey(f.address))lamps.put(f.address,new Lamp(f.address,nextLabel(),section));}
     private void addAll(){List<Found> list=candidates();if(list.isEmpty()){setStatus("LightSen не найдены");return;}String[] opts=sections.toArray(new String[0]);new AlertDialog.Builder(this).setTitle("Добавить "+list.size()+" найденных LightSen").setItems(opts,(d,w)->{for(Found f:list)addFound(f,opts[w]);save();setStatus("Каталог: "+lamps.size()+" ламп");render(true);}).show();}
-    private void probe(String address){if(running||ble.busy()){setStatus("Bluetooth занят");return;}if(!ready(false))return;stopScan(false);Found f=found.get(address);String head="LUMEN BLE diagnostic\nAddress: "+address+"\n"+(f==null?"Advertisement: not captured; scan first\n":"Name: "+f.name+"\nRSSI: "+f.rssi+"\nConnectable: "+f.connectable+"\nAdvertisement: "+f.packet+"\n");setStatus("Чтение GATT · "+address);ble.run(address,null,null,(ok,msg)->{report=head+(ok?"":"GATT error: ")+msg;prefs.edit().putString("last_diagnostic",report).apply();setStatus(ok?"Диагностика готова":"GATT не считан; реклама сохранена, если доступна");if(!destroying){screen="driver";render(false);}});}
-    private void driverScreen(){LinearLayout c=card();heading(c,"Драйвер LightSen");note(c,"Протокол пока не известен. Имя и UUID не раскрывают команды управления. Приложение не перебирает неизвестные команды и не меняет прошивку.");note(c,verified?"Статус: оператор проверил команды на одной лампе.":"Статус: требуется профиль и физическая проверка ON/OFF.");if(profile!=null)note(c,"Service: "+profile.service+"\nCharacteristic: "+profile.characteristic+"\nON: "+DriverProfile.hex(profile.command(true))+"\nOFF: "+DriverProfile.hex(profile.command(false)));
+    private void probe(String address){if(running||bulkDiagnosing||ble.busy()){setStatus("Bluetooth занят");return;}if(!ready(false))return;stopScan(false);Found f=found.get(address);String head="LUMEN BLE diagnostic\nAddress: "+address+"\n"+(f==null?"Advertisement: not captured; scan first\n":"Name: "+f.name+"\nRSSI: "+f.rssi+"\nConnectable: "+f.connectable+"\nAdvertisement: "+f.packet+"\n");setStatus("Чтение GATT · "+address);ble.run(address,null,null,(ok,msg)->{report=head+(ok?"":"GATT error: ")+msg;prefs.edit().putString("last_diagnostic",report).apply();setStatus(ok?"Диагностика готова":"GATT не считан; реклама сохранена, если доступна");if(!destroying){screen="driver";render(false);}});}
+    private void driverScreen(){LinearLayout c=card();heading(c,"Драйвер LightSen");diagnosticButtons(c);note(c,"Протокол пока не известен. Имя и UUID не раскрывают команды управления. Приложение не перебирает неизвестные команды и не меняет прошивку.");note(c,verified?"Статус: оператор проверил команды на одной лампе.":"Статус: требуется профиль и физическая проверка ON/OFF.");if(profile!=null)note(c,"Service: "+profile.service+"\nCharacteristic: "+profile.characteristic+"\nON: "+DriverProfile.hex(profile.command(true))+"\nOFF: "+DriverProfile.hex(profile.command(false)));
         addButton(c,"Настроить известный GATT-профиль",this::profileDialog,false);
-        if(profile!=null&&!verified){note(c,"Проверка: "+(testBits==3?"обе команды переданы на одну лампу":"отправьте ON и OFF на одну лампу через её карточку"));Button v=button("Подтвердить реальную работу лампы",this::verifyProfile,true);v.setEnabled(testBits==3&&!running&&!ble.busy());c.addView(v);}
-        if(profile!=null)addButton(c,"Снять подтверждение / удалить профиль",()->{if(running||ble.busy()){setStatus("Bluetooth занят");return;}new AlertDialog.Builder(this).setTitle("Удалить профиль?").setMessage("Массовое управление будет заблокировано.").setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->{profile=null;verified=false;testBits=0;testAddress=null;saveProfile();render(true);}).show();},false);
+        if(profile!=null&&!verified){note(c,"Проверка: "+(testBits==3?"обе команды переданы на одну лампу":"отправьте ON и OFF на одну лампу через её карточку"));Button v=button("Подтвердить реальную работу лампы",this::verifyProfile,true);v.setEnabled(testBits==3&&!running&&!bulkDiagnosing&&!ble.busy());c.addView(v);}
+        if(profile!=null)addButton(c,"Снять подтверждение / удалить профиль",()->{if(running||bulkDiagnosing||ble.busy()){setStatus("Bluetooth занят");return;}new AlertDialog.Builder(this).setTitle("Удалить профиль?").setMessage("Массовое управление будет заблокировано.").setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->{profile=null;verified=false;testBits=0;testAddress=null;saveProfile();render(true);}).show();},false);
         LinearLayout diag=card();heading(diag,"Диагностика");note(diag,report.isEmpty()?"Выберите устройство на вкладке поиска и нажмите «Считать UUID / реклама BLE». Никаких записей при диагностике нет.":report);if(!report.isEmpty()){addButton(diag,"Скопировать отчёт",()->{android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);if(cm!=null){cm.setPrimaryClip(ClipData.newPlainText("LUMEN BLE",report));setStatus("Отчёт скопирован");}},false);addButton(diag,"Поделиться отчётом",()->{Intent i=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,report);startActivity(Intent.createChooser(i,"Отправить диагностику"));},true);}
         note(diag,"Этот выпуск поддерживает BLE GATT. Если LightSen использует широковещательный, Mesh или закрытый протокол, потребуется отдельный транспорт. Сохранённые адреса могут изменяться у устройств с приватными адресами.");
     }
-    private void profileDialog(){if(running||ble.busy()){setStatus("Bluetooth занят");return;}LinearLayout c=dialogBody();note(c,"Введите только известные параметры протокола именно ваших светильников. Не используйте случайные значения.");EditText service=field(c,"UUID сервиса",profile==null?"":profile.service.toString()),ch=field(c,"UUID характеристики",profile==null?"":profile.characteristic.toString()),on=field(c,"ON HEX (1–20 байт)",profile==null?"":DriverProfile.hex(profile.command(true))),off=field(c,"OFF HEX (1–20 байт)",profile==null?"":DriverProfile.hex(profile.command(false)));AlertDialog dialog=new AlertDialog.Builder(this).setTitle("GATT-профиль").setView(c).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{try{profile=new DriverProfile(service.getText().toString(),ch.getText().toString(),on.getText().toString(),off.getText().toString());verified=false;testBits=0;testAddress=null;saveProfile();dialog.dismiss();render(true);}catch(Exception e){setStatus("Некорректный профиль: "+e.getMessage());Toast.makeText(this,"Проверьте UUID и HEX: "+e.getMessage(),Toast.LENGTH_LONG).show();}}));dialog.show();}
-    private void verifyProfile(){if(testBits!=3||profile==null||running||ble.busy())return;new AlertDialog.Builder(this).setTitle("Подтвердить драйвер?").setMessage("Вы лично убедились, что одна и та же лампа физически включилась и выключилась по командам? Подтверждение разблокирует секции и весь каталог. Ответ GATT сам по себе не доказывает состояние света.").setNegativeButton("Нет",null).setPositiveButton("Да, проверено",(d,w)->{verified=true;saveProfile();setStatus("Профиль подтверждён оператором");render(true);}).show();}
-    private void individual(Lamp l,boolean power){if(profile==null||running||ble.busy()||!ready(false))return;if(!verified){new AlertDialog.Builder(this).setTitle("Тест одной лампы").setMessage(l.label+" · "+(power?"ON":"OFF")+". Отправляется только заданная команда профиля. Наблюдайте за этой лампой.").setNegativeButton("Отмена",null).setPositiveButton("Отправить",(d,w)->sendOne(l,power)).show();}else sendOne(l,power);}
-    private void sendOne(Lamp l,boolean power){if(profile==null||running||ble.busy()||!ready(false))return;stopScan(false);setStatus("Команда · "+l.label);if(!verified&&!l.address.equals(testAddress)){testAddress=l.address;testBits=0;}ble.run(l.address,profile,power,(ok,msg)->{results.put(l.address,msg);if(ok&&!verified&&l.address.equals(testAddress))testBits|=power?1:2;setStatus(l.label+": "+msg);refreshCatalog();});refreshCatalog();}
-    private void confirmBatch(String section,boolean power){if(!verified||profile==null||running||ble.busy())return;List<Lamp> list=Lamp.select(lamps.values(),section);if(list.isEmpty()||!ready(false))return;new AlertDialog.Builder(this).setTitle((power?"Включить":"Выключить")+" · "+list.size()+" ламп?").setMessage((section==null?"Весь каталог":section)+". Команды отправляются по очереди. Не используйте для аварийного освещения.").setNegativeButton("Отмена",null).setPositiveButton("Выполнить",(d,w)->startBatch(list,power)).show();}
-    private void startBatch(List<Lamp> list,boolean power){if(!verified||profile==null||running||ble.busy()||!ready(false))return;stopScan(false);queue.clear();queue.addAll(list);batchTotal=list.size();batchOk=0;batchFailed=0;batchPower=power;running=true;batchGeneration++;nextBatch();refreshCatalog();}
+    private void profileDialog(){if(running||bulkDiagnosing||ble.busy()){setStatus("Bluetooth занят");return;}LinearLayout c=dialogBody();note(c,"Введите только известные параметры протокола именно ваших светильников. Не используйте случайные значения.");EditText service=field(c,"UUID сервиса",profile==null?"":profile.service.toString()),ch=field(c,"UUID характеристики",profile==null?"":profile.characteristic.toString()),on=field(c,"ON HEX (1–20 байт)",profile==null?"":DriverProfile.hex(profile.command(true))),off=field(c,"OFF HEX (1–20 байт)",profile==null?"":DriverProfile.hex(profile.command(false)));AlertDialog dialog=new AlertDialog.Builder(this).setTitle("GATT-профиль").setView(c).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{try{profile=new DriverProfile(service.getText().toString(),ch.getText().toString(),on.getText().toString(),off.getText().toString());verified=false;testBits=0;testAddress=null;saveProfile();dialog.dismiss();render(true);}catch(Exception e){setStatus("Некорректный профиль: "+e.getMessage());Toast.makeText(this,"Проверьте UUID и HEX: "+e.getMessage(),Toast.LENGTH_LONG).show();}}));dialog.show();}
+    private void verifyProfile(){if(testBits!=3||profile==null||running||bulkDiagnosing||ble.busy())return;new AlertDialog.Builder(this).setTitle("Подтвердить драйвер?").setMessage("Вы лично убедились, что одна и та же лампа физически включилась и выключилась по командам? Подтверждение разблокирует секции и весь каталог. Ответ GATT сам по себе не доказывает состояние света.").setNegativeButton("Нет",null).setPositiveButton("Да, проверено",(d,w)->{verified=true;saveProfile();setStatus("Профиль подтверждён оператором");render(true);}).show();}
+    private void individual(Lamp l,boolean power){if(profile==null||running||bulkDiagnosing||ble.busy()||!ready(false))return;if(!verified){new AlertDialog.Builder(this).setTitle("Тест одной лампы").setMessage(l.label+" · "+(power?"ON":"OFF")+". Отправляется только заданная команда профиля. Наблюдайте за этой лампой.").setNegativeButton("Отмена",null).setPositiveButton("Отправить",(d,w)->sendOne(l,power)).show();}else sendOne(l,power);}
+    private void sendOne(Lamp l,boolean power){if(profile==null||running||bulkDiagnosing||ble.busy()||!ready(false))return;stopScan(false);setStatus("Команда · "+l.label);if(!verified&&!l.address.equals(testAddress)){testAddress=l.address;testBits=0;}ble.run(l.address,profile,power,(ok,msg)->{results.put(l.address,msg);if(ok&&!verified&&l.address.equals(testAddress))testBits|=power?1:2;setStatus(l.label+": "+msg);refreshCatalog();});refreshCatalog();}
+    private void confirmBatch(String section,boolean power){if(!verified||profile==null||running||bulkDiagnosing||ble.busy())return;List<Lamp> list=Lamp.select(lamps.values(),section);if(list.isEmpty()||!ready(false))return;new AlertDialog.Builder(this).setTitle((power?"Включить":"Выключить")+" · "+list.size()+" ламп?").setMessage((section==null?"Весь каталог":section)+". Команды отправляются по очереди. Не используйте для аварийного освещения.").setNegativeButton("Отмена",null).setPositiveButton("Выполнить",(d,w)->startBatch(list,power)).show();}
+    private void startBatch(List<Lamp> list,boolean power){if(!verified||profile==null||running||bulkDiagnosing||ble.busy()||!ready(false))return;stopScan(false);queue.clear();queue.addAll(list);batchTotal=list.size();batchOk=0;batchFailed=0;batchPower=power;running=true;batchGeneration++;nextBatch();refreshCatalog();}
     private void nextBatch(){if(!running||destroying)return;Lamp l=queue.poll();if(l==null){running=false;setStatus("Завершено: передано "+batchOk+", ошибок "+batchFailed+". Физическое состояние не считано.");refreshCatalog();return;}setStatus("Очередь "+(batchOk+batchFailed+1)+" / "+batchTotal+" · "+l.label);ble.run(l.address,profile,batchPower,(ok,msg)->{if(!running||destroying)return;results.put(l.address,msg);if(ok)batchOk++;else batchFailed++;refreshCatalog();int generation=batchGeneration;ui.postDelayed(()->{if(generation==batchGeneration)nextBatch();},200);});}
     private void cancelBatch(){running=false;batchGeneration++;queue.clear();ble.cancel();setStatus("Очередь остановлена · передано "+batchOk+" · ошибок "+batchFailed);refreshCatalog();}
-    @Override protected void onStop(){super.onStop();stopScan(false);if(running)cancelBatch();else if(ble!=null&&ble.busy())ble.cancel();}
-    @Override protected void onDestroy(){destroying=true;running=false;queue.clear();stopScan(false);if(ble!=null)ble.cancel();ui.removeCallbacksAndMessages(null);super.onDestroy();}
+    @Override protected void onStop(){super.onStop();stopScan(false);if(bulkDiagnosing)finishBulk(true);if(running)cancelBatch();else if(ble!=null&&ble.busy())ble.cancel();}
+    @Override protected void onDestroy(){destroying=true;if(bulkDiagnosing)finishBulk(true);running=false;queue.clear();stopScan(false);if(ble!=null)ble.cancel();ui.removeCallbacksAndMessages(null);super.onDestroy();}
 }

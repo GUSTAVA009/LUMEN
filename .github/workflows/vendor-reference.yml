@@ -29,7 +29,7 @@ jobs:
                   if tag == 'a' and self.current is not None:
                       self.links.append(self.current)
                       self.current = None
-          urls = ['https://kb.scout-gps.ru/folder////156/']
+          urls = ['https://kb.scout-gps.ru/folder////156/?ln=ru', 'https://kb.scout-gps.ru/folder/144/?ln=ru']
           for url in urls:
               print('\nPUBLIC PAGE:', url, flush=True)
               try:
@@ -38,6 +38,10 @@ jobs:
                       data = response.read(1500000).decode('utf-8', 'replace')
                       print('HTTP:', response.status, 'bytes:', len(data), flush=True)
                       base = response.geturl()
+                      print('Final URL:', base, flush=True)
+                      visible = re.sub(r'<(?:script|style)\b[^>]*>.*?</(?:script|style)>',' ',data,flags=re.I|re.S)
+                      visible = re.sub(r'<[^>]+>',' ',visible)
+                      print('Visible:', ' '.join(visible.split())[:6000], flush=True)
                   parser = Links()
                   parser.feed(data)
                   for href, label in parser.links:

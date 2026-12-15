@@ -1,0 +1,59 @@
+name: Public Luxnet reference discovery
+on:
+  push:
+    branches: [vendor-protocol-research]
+permissions:
+  contents: read
+jobs:
+  discover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Inspect public vendor pages for downloadable references
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import urllib.request, urllib.parse, html.parser, re
+          class Links(html.parser.HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.current = None
+                  self.links = []
+              def handle_starttag(self, tag, attrs):
+                  if tag == 'a':
+                      self.current = [dict(attrs).get('href', ''), '']
+              def handle_data(self, data):
+                  if self.current is not None:
+                      self.current[1] += data
+              def handle_endtag(self, tag):
+                  if tag == 'a' and self.current is not None:
+                      self.links.append(self.current)
+                      self.current = None
+          urls = [
+              'https://kb.scout-gps.ru/article/ble-%D0%BC%D0%B5%D1%82%D0%BA%D0%B8-3683.html',
+              'https://wiki.scout-gps.ru/ru/luxnet',
+              'https://luxnet.pro/',
+          ]
+          for url in urls:
+              print('\nPUBLIC PAGE:', url, flush=True)
+              try:
+                  request = urllib.request.Request(url, headers={'User-Agent':'LUMEN compatibility research/1.0'})
+                  with urllib.request.urlopen(request, timeout=15) as response:
+                      data = response.read(1500000).decode('utf-8', 'replace')
+                      print('HTTP:', response.status, 'bytes:', len(data), flush=True)
+                      base = response.geturl()
+                  parser = Links()
+                  parser.feed(data)
+                  for href, label in parser.links:
+                      label = ' '.join(label.split())
+                      link = urllib.parse.urljoin(base, href)
+                      u = urllib.parse.urlsplit(link)
+                      if u.scheme not in ('http','https') or u.username or u.password:
+                          continue
+                      if re.search(r'apk|zip|rar|\.exe|livelight|luxcontrol|download|скачат|приложени|ссылк|документаци|настройк|disk\.yandex|drive\.google|dropbox|shorturl|wiki\.scout', label+' '+link, re.I):
+                          if re.search(r'password|token|secret|signature|auth|key=',u.query,re.I):
+                              link=urllib.parse.urlunsplit((u.scheme,u.netloc,u.path,'',''))
+                          print(label[:180], '=>', link[:800], flush=True)
+              except Exception as e:
+                  print(type(e).__name__, str(e)[:300], flush=True)
+          PY

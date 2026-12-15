@@ -52,3 +52,7 @@ gradle --no-daemon :app:assembleDebug
 ## Прослушивание уведомлений (1.5)
 
 По результатам отчёта 18/18 датчиков LightSen вернули один байт 00 из 1702. Это не является состоянием лампы. Отдельная кнопка включает стандартную подписку CCCD только на 1702 семейства Luxnet и записывает до 200 уведомлений за 30 секунд. Ни одной команды на 1701 не отправляется. Отсутствие уведомлений не опровергает протокол запрос-ответ. Исправлено обновление видимого счётчика массовой диагностики. Постоянная подпись сохраняется.
+
+## Empirical advertisement decoder (1.6)
+
+Parses the observed 14-byte manufacturer payload (company 0x0059, prefix 04 3E) into a candidate LE32 factory ID, unknown bytes 6–7, unknown LE24 value, and three-byte tail. All 18 submitted packets have distinct LE32 values; tail 05 03 1B is consistent with the publicly documented firmware notation 3.27 (5), but the mapping is unverified. The LE24 delta is compared against elapsed monotonic time only for the same address and candidate ID. No inferred ID is used to route or authorize control, no sensor is reclassified as a lamp. A concise report is available without a GATT connection. No ON/OFF bytes are invented or sent by the decoder.

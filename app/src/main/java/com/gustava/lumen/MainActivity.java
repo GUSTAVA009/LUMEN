@@ -50,6 +50,7 @@ public final class MainActivity extends Activity {
 
     private static final class Found {
         final String address; String name, packet, advertisedServices; int rssi; boolean connectable, frameHint; long seenAt; LuxnetDiscovery.Role role=LuxnetDiscovery.Role.UNKNOWN;
+        final LuxnetFrame.Observation observation=new LuxnetFrame.Observation();
         Found(String a){address=a;}
     }
     @Override public void onCreate(Bundle state) {
@@ -140,7 +141,7 @@ public final class MainActivity extends Activity {
     };
     private void ingest(ScanResult r){if(!scanning||destroying)return;try{String a=r.getDevice().getAddress();ScanRecord record=r.getScanRecord();String name=record==null?null:record.getDeviceName();if(name==null)name=r.getDevice().getName();Found f=found.get(a);if(f==null){f=new Found(a);found.put(a,f);}if(name!=null&&!name.isEmpty())f.name=name;f.role=LuxnetDiscovery.classify(f.name);f.seenAt=SystemClock.elapsedRealtime();
         Lamp known=lamps.get(a);if(known!=null&&f.role!=LuxnetDiscovery.Role.UNKNOWN&&!known.role.equals(f.role.name())){known.role=f.role.name();save();}
-        f.rssi=r.getRssi();f.connectable=Build.VERSION.SDK_INT<26||r.isConnectable();if(record!=null){f.packet=DriverProfile.hex(record.getBytes());f.advertisedServices=String.valueOf(record.getServiceUuids());f.frameHint=LuxnetDiscovery.observedFrame(record.getManufacturerSpecificData(0x0059));}long now=SystemClock.elapsedRealtime();if(now-lastRender>900){lastRender=now;setStatus("Поиск · контроллеры: "+candidates().size()+" · датчики: "+sensorCount());if(screen.equals("scan"))render(true);}}catch(Exception e){setStatus("Ошибка чтения рекламы BLE");}}
+        f.rssi=r.getRssi();f.connectable=Build.VERSION.SDK_INT<26||r.isConnectable();if(record!=null){f.packet=DriverProfile.hex(record.getBytes());f.advertisedServices=String.valueOf(record.getServiceUuids());byte[] payload=record.getManufacturerSpecificData(0x0059);f.frameHint=LuxnetDiscovery.observedFrame(payload);if(f.frameHint)f.observation.add(LuxnetFrame.decode(payload),f.seenAt);}long now=SystemClock.elapsedRealtime();if(now-lastRender>900){lastRender=now;setStatus("Поиск · контроллеры: "+candidates().size()+" · датчики: "+sensorCount());if(screen.equals("scan"))render(true);}}catch(Exception e){setStatus("Ошибка чтения рекламы BLE");}}
     private List<Found> candidates(){ArrayList<Found> list=new ArrayList<>();for(Found f:found.values())if(LuxnetDiscovery.controller(f.role))list.add(f);return list;}
     private int sensorCount(){int n=0;for(Found f:found.values())if(f.role==LuxnetDiscovery.Role.SENSOR)n++;return n;}
     private String roleLabel(String role){try{return LuxnetDiscovery.label(LuxnetDiscovery.Role.valueOf(role));}catch(Exception e){return LuxnetDiscovery.label(LuxnetDiscovery.Role.UNKNOWN);}}
@@ -169,6 +170,7 @@ public final class MainActivity extends Activity {
             LinearLayout item=card();heading(item,f.name==null?"Без имени":f.name);
             note(item,f.address+" · "+f.rssi+" dBm · "+(f.connectable?"GATT доступен предположительно":"не подключается по GATT"));
             note(item,LuxnetDiscovery.label(f.role)+(f.frameHint?" · похожая реклама 0059":"")+(SystemClock.elapsedRealtime()-f.seenAt>120000?" · не видели недавно":""));
+            if(f.frameHint&&f.observation.latest()!=null)note(item,f.observation.latest().summary()+" · предположительная расшифровка");
             addButton(item,"Считать UUID / реклама BLE",()->probe(f.address),false);
             if(controller&&!lamps.containsKey(f.address))addButton(item,"Добавить контроллер",()->{addFound(f,NONE);save();render(true);},true);
         }
@@ -207,14 +209,27 @@ public final class MainActivity extends Activity {
          .append("Connectable: ").append(f.connectable).append('\n')
          .append("Advertised service UUIDs: ").append(f.advertisedServices==null?"not advertised":f.advertisedServices).append('\n')
          .append("Advertisement: ").append(f.packet==null?"not captured":f.packet).append('\n');
+        if(f.frameHint)b.append(f.observation.report());
         return b.toString();
     }
     private void diagnosticButtons(LinearLayout c){
+        addButton(c,"Скопировать расшифрованные пакеты Luxnet",this::copyDecoded,false);
         addButton(c,"Скопировать все найденные BLE",this::copyInventory,false);
         addButton(c,bulkDiagnosing?"Остановить диагностику UUID":"Диагностика UUID светильников",()->{if(bulkDiagnosing)finishBulk(true);else chooseBulk();},true);
         if(bulkDiagnosing)note(c,"Диагностика: "+bulkDone+" / "+bulkTotal+" · успешно "+bulkOk+". Не закрывайте приложение.");
         addButton(c,"Скопировать UUID / общий отчёт",()->copyText(bulkReport,"LUMEN UUID"),false);
         if(!bulkReport.isEmpty())addButton(c,"Сохранить полный отчёт .txt",()->exportText(bulkReport),false);
+    }
+    private void copyDecoded(){
+        ArrayList<Found> list=new ArrayList<>(found.values());
+        list.removeIf(f->!f.frameHint||f.observation.latest()==null);
+        list.sort(Comparator.comparingLong(f->f.observation.latest().candidateId));
+        if(list.isEmpty()){setStatus("Нет подходящих пакетов. Выполните поиск.");return;}
+        StringBuilder b=new StringBuilder("LUMEN decoded manufacturer advertisements\nHypotheses only; not a verified control protocol.\nFrames: "+list.size()+"\n");
+        for(Found f:list){
+            b.append("\n---\n").append("Address: ").append(f.address).append("\nName: ").append(f.name).append("\nRSSI: ").append(f.rssi).append(" dBm\n").append(f.observation.report()).append("Advertisement: ").append(f.packet).append('\n');
+        }
+        copyText(b.toString(),"LUMEN decoded advertisements");
     }
     private void copyInventory(){
         if(!found.isEmpty()){

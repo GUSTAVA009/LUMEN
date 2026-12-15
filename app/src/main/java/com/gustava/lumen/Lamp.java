@@ -9,6 +9,7 @@ import java.util.Locale;
 public final class Lamp {
     public final String address;
     public String label, section;
+    public String role="UNKNOWN";
     public Lamp(String address, String label, String section) {
         this.address = address.toUpperCase(Locale.ROOT); this.label=label; this.section=section;
     }

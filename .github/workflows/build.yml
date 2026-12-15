@@ -67,6 +67,7 @@ jobs:
               raise SystemExit("Invalid signing bundle")
           (dest / "lumen.p12").write_bytes(base64.b64decode(bundle["keystore_b64"], validate=True))
           (dest / "password").write_text(password + "\n")
+          (dest / "key-password").write_text(password + "\n")
           PY
       - run: gradle --no-daemon :app:assembleRelease
       - name: Sign and verify APK
@@ -75,7 +76,7 @@ jobs:
           set -euo pipefail
           KEY="$RUNNER_TEMP/lumen-signing"
           SIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
-          "$SIGNER" sign --ks "$KEY/lumen.p12" --ks-type PKCS12 --ks-key-alias lumen --ks-pass "file:$KEY/password" --key-pass "file:$KEY/password" --out LUMEN.apk app/build/outputs/apk/release/app-release-unsigned.apk
+          "$SIGNER" sign --ks "$KEY/lumen.p12" --ks-type PKCS12 --ks-key-alias lumen --ks-pass "file:$KEY/password" --key-pass "file:$KEY/key-password" --out LUMEN.apk app/build/outputs/apk/release/app-release-unsigned.apk
           "$SIGNER" verify --verbose --print-certs LUMEN.apk | tee "$RUNNER_TEMP/lumen-certificate.txt"
           grep -Fxi "Signer #1 certificate SHA-256 digest: e1340cb028dec67b22d532a385142fcf53235bb9101e1fa1397047f53250e4f8" "$RUNNER_TEMP/lumen-certificate.txt"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging LUMEN.apk | sed -n '1p'

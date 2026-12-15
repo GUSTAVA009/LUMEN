@@ -157,6 +157,7 @@ public final class MainActivity extends Activity {
         note(c,"Если постоянная трансляция ID выключена, контроллер может быть виден лишь первую минуту после штатного включения питания. Приложение не меняет эти настройки.");
         addButton(c,scanning?"Остановить поиск":"Начать поиск контроллеров (120 с)",()->{if(scanning)stopScan(true);else startScan();},true);
         addButton(c,"Добавить найденные контроллеры",this::addAll,false);
+        addButton(c,"Прочитать данные ближайшего LightSen",this::readNearestSensor,false);
         diagnosticButtons(c);
         addButton(c,allNames?"Показать только кандидатов Luxnet":"Показать все BLE (диагностика)",()->{allNames=!allNames;render(true);},false);
         if(candidates().isEmpty())note(c,"Контроллеры пока не обнаружены. Это не означает, что их нет в mesh-сети.");
@@ -171,6 +172,12 @@ public final class MainActivity extends Activity {
             addButton(item,"Считать UUID / реклама BLE",()->probe(f.address),false);
             if(controller&&!lamps.containsKey(f.address))addButton(item,"Добавить контроллер",()->{addFound(f,NONE);save();render(true);},true);
         }
+    }
+    private void readNearestSensor(){
+        if(running||bulkDiagnosing||ble.busy()){setStatus("Bluetooth занят");return;}
+        Found best=null;for(Found f:found.values())if(f.connectable&&f.role==LuxnetDiscovery.Role.SENSOR&&(best==null||f.rssi>best.rssi))best=f;
+        if(best==null){setStatus("Сначала выполните поиск LightSen");return;}
+        probe(best.address);
     }
     private String deviceInfo(String address){
         Found f=found.get(address);Lamp l=lamps.get(address);
@@ -287,7 +294,7 @@ public final class MainActivity extends Activity {
     private void addFound(Found f,String section){if(!LuxnetDiscovery.controller(f.role))return;if(!lamps.containsKey(f.address)){Lamp l=new Lamp(f.address,nextLabel(),section);l.role=f.role.name();lamps.put(l.address,l);}}
     private void addAll(){List<Found> list=candidates();if(list.isEmpty()){setStatus("Контроллеры светильников пока не найдены");return;}String[] opts=sections.toArray(new String[0]);new AlertDialog.Builder(this).setTitle("Добавить "+list.size()+" найденных контроллеров").setItems(opts,(d,w)->{for(Found f:list)addFound(f,opts[w]);save();setStatus("Каталог: "+lamps.size()+" ламп");render(true);}).show();}
     private void probe(String address){if(running||bulkDiagnosing||ble.busy()){setStatus("Bluetooth занят");return;}if(!ready(false))return;stopScan(false);Found f=found.get(address);String head="LUMEN BLE diagnostic\nAddress: "+address+"\n"+(f==null?"Advertisement: not captured; scan first\n":"Name: "+f.name+"\nRSSI: "+f.rssi+"\nConnectable: "+f.connectable+"\nAdvertisement: "+f.packet+"\n");setStatus("Чтение GATT · "+address);ble.run(address,null,null,(ok,msg)->{report=head+(ok?"":"GATT error: ")+msg;prefs.edit().putString("last_diagnostic",report).apply();setStatus(ok?"Диагностика готова":"GATT не считан; реклама сохранена, если доступна");if(!destroying){screen="driver";render(false);}});}
-    private void driverScreen(){LinearLayout c=card();heading(c,"Драйвер Luxnet");diagnosticButtons(c);note(c,"GATT семейства Luxnet обнаружен. UUID не раскрывают команды управления. LightSen отделены от контроллеров; неизвестные команды не отправляются.");note(c,verified?"Статус: оператор проверил команды на одной лампе.":"Статус: требуется профиль и физическая проверка ON/OFF.");if(profile!=null)note(c,"Service: "+profile.service+"\nCharacteristic: "+profile.characteristic+"\nON: "+DriverProfile.hex(profile.command(true))+"\nOFF: "+DriverProfile.hex(profile.command(false)));
+    private void driverScreen(){LinearLayout c=card();heading(c,"Драйвер Luxnet");addButton(c,"Прочитать данные ближайшего LightSen",this::readNearestSensor,false);diagnosticButtons(c);note(c,"GATT семейства Luxnet обнаружен. UUID не раскрывают команды управления. LightSen отделены от контроллеров; неизвестные команды не отправляются.");note(c,verified?"Статус: оператор проверил команды на одной лампе.":"Статус: требуется профиль и физическая проверка ON/OFF.");if(profile!=null)note(c,"Service: "+profile.service+"\nCharacteristic: "+profile.characteristic+"\nON: "+DriverProfile.hex(profile.command(true))+"\nOFF: "+DriverProfile.hex(profile.command(false)));
         addButton(c,"Настроить известный GATT-профиль",this::profileDialog,false);
         if(profile!=null&&!verified){note(c,"Проверка: "+(testBits==3?"обе команды переданы на одну лампу":"отправьте ON и OFF на одну лампу через её карточку"));Button v=button("Подтвердить реальную работу лампы",this::verifyProfile,true);v.setEnabled(testBits==3&&!running&&!bulkDiagnosing&&!ble.busy());c.addView(v);}
         if(profile!=null)addButton(c,"Снять подтверждение / удалить профиль",()->{if(running||bulkDiagnosing||ble.busy()){setStatus("Bluetooth занят");return;}new AlertDialog.Builder(this).setTitle("Удалить профиль?").setMessage("Массовое управление будет заблокировано.").setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->{profile=null;verified=false;testBits=0;testAddress=null;saveProfile();render(true);}).show();},false);

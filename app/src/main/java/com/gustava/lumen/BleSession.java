@@ -16,6 +16,8 @@ final class BleSession {
     private Result done;
     private Runnable timeout;
     private int generation;
+    private static final UUID LUXNET_SERVICE=UUID.fromString("00001700-6c77-2d74-656e-2d74756f6373");
+    private static final UUID LUXNET_READ=UUID.fromString("00001702-6c77-2d74-656e-2d74756f6373");
     BleSession(Context c,BluetoothAdapter a,Handler h) { context=c; adapter=a; ui=h; }
     boolean busy() { return done!=null; }
     void cancel() { if (busy()) finish(false,"Отменено"); }
@@ -38,6 +40,24 @@ final class BleSession {
         try {
             BluetoothDevice device=adapter.getRemoteDevice(address);
             active=device.connectGatt(context,false,new BluetoothGattCallback() {
+                private String discoveredReport;
+                private boolean readingLuxnet;
+                private void finishRead(BluetoothGatt g,BluetoothGattCharacteristic ch,int status,byte[] value){
+                    if(!valid(g)||!diagnostic||!readingLuxnet||!LUXNET_READ.equals(ch.getUuid()))return;
+                    readingLuxnet=false;
+                    String suffix=status==BluetoothGatt.GATT_SUCCESS
+                        ?"Luxnet 1702 READ ("+(value==null?0:value.length)+" bytes): "+DriverProfile.hex(value)
+                        :"Luxnet 1702 READ error: "+status;
+                    finish(true,discoveredReport+suffix+"\n");
+                }
+                @Override public void onCharacteristicRead(BluetoothGatt g,BluetoothGattCharacteristic ch,int status){
+                    byte[] value=ch.getValue();final byte[] copy=value==null?null:value.clone();
+                    ui.post(()->finishRead(g,ch,status,copy));
+                }
+                @Override public void onCharacteristicRead(BluetoothGatt g,BluetoothGattCharacteristic ch,byte[] value,int status){
+                    final byte[] copy=value==null?null:value.clone();
+                    ui.post(()->finishRead(g,ch,status,copy));
+                }
                 private boolean valid(BluetoothGatt g) { return token==generation && active==g && done!=null; }
                 @Override public void onConnectionStateChange(BluetoothGatt g,int status,int state) {
                     ui.post(()->{if(!valid(g))return;
@@ -59,7 +79,20 @@ final class BleSession {
                                     for(BluetoothGattDescriptor d:ch.getDescriptors())s.append("    Descriptor ").append(d.getUuid()).append('\n');
                                 }
                             }
-                            finish(true,s.toString());return;
+                            discoveredReport=s.toString();
+                            BluetoothGattService svc=g.getService(LUXNET_SERVICE);
+                            BluetoothGattCharacteristic ch=svc==null?null:svc.getCharacteristic(LUXNET_READ);
+                            if(ch==null||(ch.getProperties()&BluetoothGattCharacteristic.PROPERTY_READ)==0){
+                                finish(true,discoveredReport+"Luxnet 1702 READ: unavailable\n");return;
+                            }
+                            try{
+                                readingLuxnet=true;
+                                if(timeout!=null)ui.removeCallbacks(timeout);
+                                timeout=()->{if(valid(g)&&readingLuxnet){readingLuxnet=false;finish(true,discoveredReport+"Luxnet 1702 READ: timeout\n");}};
+                                ui.postDelayed(timeout,4000);
+                                if(!g.readCharacteristic(ch)){readingLuxnet=false;finish(true,discoveredReport+"Luxnet 1702 READ: could not start\n");}
+                            }catch(Exception e){readingLuxnet=false;finish(true,discoveredReport+"Luxnet 1702 READ error: "+e.getMessage()+"\n");}
+                            return;
                         }
                         try {
                             BluetoothGattService svc=g.getService(profile.service);

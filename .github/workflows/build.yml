@@ -5,6 +5,9 @@ on:
     branches: [main, master]
 permissions:
   contents: write
+concurrency:
+  group: lumen-apk-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   apk:
     runs-on: ubuntu-24.04
@@ -43,18 +46,54 @@ jobs:
         with:
           gradle-version: '8.9'
       - run: bash tests/run.sh
-      - run: gradle --no-daemon :app:assembleDebug
-      - run: cp app/build/outputs/apk/debug/app-debug.apk LUMEN.apk
+      - name: Prepare permanent signing key
+        env:
+          LUMEN_SIGNING_BUNDLE: ${{ secrets.LUMEN_SIGNING_BUNDLE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$LUMEN_SIGNING_BUNDLE" ]; then
+            echo "::error::Set the repository Actions secret LUMEN_SIGNING_BUNDLE before publishing. No temporary debug-signed APK will be released."
+            exit 1
+          fi
+          umask 077
+          mkdir -p "$RUNNER_TEMP/lumen-signing"
+          python3 - <<'PY'
+          import base64, json, os, pathlib
+          dest = pathlib.Path(os.environ["RUNNER_TEMP"]) / "lumen-signing"
+          bundle = json.loads(base64.b64decode(os.environ["LUMEN_SIGNING_BUNDLE"].strip(), validate=True))
+          password = bundle["password"]
+          if not password or "\n" in password or "\r" in password:
+              raise SystemExit("Invalid signing bundle")
+          (dest / "lumen.p12").write_bytes(base64.b64decode(bundle["keystore_b64"], validate=True))
+          (dest / "password").write_text(password + "\n")
+          PY
+      - run: gradle --no-daemon :app:assembleRelease
+      - name: Sign and verify APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEY="$RUNNER_TEMP/lumen-signing"
+          SIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$SIGNER" sign --ks "$KEY/lumen.p12" --ks-type PKCS12 --ks-key-alias lumen --ks-pass "file:$KEY/password" --key-pass "file:$KEY/password" --out LUMEN.apk app/build/outputs/apk/release/app-release-unsigned.apk
+          "$SIGNER" verify --verbose --print-certs LUMEN.apk | tee "$RUNNER_TEMP/lumen-certificate.txt"
+          grep -Fxi "Signer #1 certificate SHA-256 digest: e1340cb028dec67b22d532a385142fcf53235bb9101e1fa1397047f53250e4f8" "$RUNNER_TEMP/lumen-certificate.txt"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging LUMEN.apk | sed -n '1p'
       - uses: actions/upload-artifact@v4
         with:
           name: LUMEN
           path: LUMEN.apk
-      - name: Publish diagnostic APK
+      - name: Publish signed diagnostic APK
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          if gh release view diagnostic --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload diagnostic LUMEN.apk --clobber --repo "$GITHUB_REPOSITORY"
+          set -euo pipefail
+          if gh release view signed --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload signed LUMEN.apk --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create diagnostic LUMEN.apk --prerelease --title "LUMEN diagnostic build" --notes "Bluetooth discovery and section management. Physical LightSen commands are not verified." --repo "$GITHUB_REPOSITORY" --target main
+            gh release create signed LUMEN.apk --prerelease --title "LUMEN - permanent signature" --notes "Permanent APK signing certificate. A one-time reinstall is required for older debug builds. Luxnet power commands are not verified." --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
           fi
+      - name: Remove temporary signing files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/lumen-signing"
